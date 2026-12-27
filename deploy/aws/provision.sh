@@ -5,7 +5,7 @@ set -euo pipefail
 export MSYS_NO_PATHCONV=1 AWS_PAGER=""
 REGION=${REGION:-ap-south-1}
 NAME=blinkut
-TYPE=${INSTANCE_TYPE:-m7i-flex.large}
+TYPE=${INSTANCE_TYPE:-t3a.medium}
 ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
 aws() { command aws --region "$REGION" "$@"; }
 
