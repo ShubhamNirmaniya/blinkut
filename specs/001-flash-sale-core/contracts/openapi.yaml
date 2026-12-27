@@ -1,0 +1,257 @@
+openapi: 3.1.0
+info:
+  title: Blinkut flash sale core
+  version: 1.0.0
+  description: >
+    Design contract. Paths under /internal and /api/mock-payments are not exposed to shoppers.
+    Every response carries X-Correlation-ID. Any operation may answer 429 with Retry-After.
+paths:
+  /api/stores/{storeId}/products:
+    get:
+      summary: Products and availability at a store (public, rate limited)
+      parameters:
+        - { name: storeId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Product list (empty if the store has none)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProductList" }
+        "429": { $ref: "#/components/responses/Busy" }
+  /api/cart/reserve:
+    post:
+      security: [{ shopper: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReserveRequest" }
+      responses:
+        "200":
+          description: Stock held
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reservation_id]
+                properties: { reservation_id: { type: string } }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Busy" }
+  /api/checkout:
+    post:
+      security: [{ shopper: [] }]
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reservation_id]
+              additionalProperties: false
+              properties: { reservation_id: { type: string } }
+      responses:
+        "200":
+          description: The order (same order on repeat)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Order" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Busy" }
+  /api/orders/{id}:
+    get:
+      security: [{ shopper: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The caller's order
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Order" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/payments/webhook:
+    post:
+      summary: Payment notification, authenticated by signature only
+      parameters:
+        - name: X-Signature
+          in: header
+          required: true
+          schema: { type: string, pattern: "^t=[0-9]+,v1=[0-9a-f]{64}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PaymentEvent" }
+      responses:
+        "200": { description: Accepted, or already processed }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/eval/setup:
+    post:
+      summary: Seed stock and test shoppers. Answers 404 unless EVAL_SETUP_ENABLED is true.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [store_id, product_id, stock, users]
+              properties:
+                store_id: { type: string }
+                product_id: { type: string }
+                stock: { type: integer, minimum: 0 }
+                users: { type: integer, minimum: 0, maximum: 100000 }
+      responses:
+        "200":
+          description: Seeded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [users]
+                properties:
+                  users:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, token]
+                      properties: { id: { type: string }, token: { type: string } }
+        "404": { $ref: "#/components/responses/Error" }
+  /internal/reservations/{id}/{action}:
+    post:
+      summary: Saga steps, idempotent
+      security: [{ service: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: action, in: path, required: true, schema: { enum: [hold, confirm, release] } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_id]
+              properties:
+                user_id: { type: string }
+                hold_until: { type: string, format: date-time, description: Required for hold }
+      responses:
+        "200":
+          description: Done, or already done
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [qty]
+                properties: { qty: { type: integer, minimum: 1 } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /internal/events:
+    get:
+      summary: Retained inventory events in outbox order, for catalog replay
+      security: [{ service: [] }]
+      parameters:
+        - { name: after_id, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 500 } }
+      responses:
+        "200": { description: "A page of event envelopes (events.md) and the next after_id" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/mock-payments/charges:
+    post:
+      security: [{ service: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChargeRequest" }
+      responses:
+        "202": { description: Charge accepted }
+        "200": { description: Charge already exists }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/mock-payments/charges/{chargeId}:
+    get:
+      security: [{ service: [] }]
+      parameters:
+        - { name: chargeId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Charge status and delivery attempts }
+        "404": { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    shopper: { type: http, scheme: bearer, bearerFormat: JWT }
+    service: { type: http, scheme: bearer }
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Busy:
+      description: Shed, rate limited or waiting room
+      headers:
+        Retry-After: { schema: { type: integer, minimum: 1 } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Error:
+      type: object
+      required: [error, message]
+      properties: { error: { type: string }, message: { type: string } }
+    ProductList:
+      type: object
+      required: [store_id, products]
+      properties:
+        store_id: { type: string }
+        products:
+          type: array
+          items:
+            type: object
+            required: [product_id, name, available, is_flash]
+            properties:
+              product_id: { type: string }
+              name: { type: string }
+              available: { type: integer, minimum: 0 }
+              is_flash: { type: boolean }
+    ReserveRequest:
+      type: object
+      required: [store_id, product_id, qty]
+      properties:
+        store_id: { type: string }
+        product_id: { type: string }
+        qty: { type: integer, minimum: 1, maximum: 10 }
+    Order:
+      type: object
+      required: [id, status]
+      properties:
+        id: { type: string }
+        status: { enum: [PENDING, CONFIRMED, FAILED] }
+    PaymentEvent:
+      type: object
+      required: [event_id, order_id, status]
+      properties:
+        event_id: { type: string }
+        order_id: { type: string }
+        status: { enum: [SUCCEEDED, FAILED] }
+    ChargeRequest:
+      type: object
+      required: [order_id, amount_minor]
+      additionalProperties: false
+      properties:
+        order_id: { type: string, minLength: 1, maxLength: 64 }
+        amount_minor: { type: integer, exclusiveMinimum: 0 }
+        currency: { type: string, pattern: "^[A-Z]{3}$", default: INR }
+        outcome: { enum: [success, failure, timeout] }
+        delay_seconds: { type: number, minimum: 0, maximum: 600 }
