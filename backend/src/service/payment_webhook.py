@@ -33,6 +33,9 @@ class PaymentWebhookService:
         if not signing.verify(
             self._secret, signature, body, self._clock(), self._tolerance_seconds
         ):
+            logger.warning(
+                "payment notification rejected", extra={"fields": {"reason": "bad_or_stale"}}
+            )
             raise InvalidSignatureError
         event = parse_notification(body)
         record = await self._orders.record_payment(event.event_id, event.order_id, event.succeeded)

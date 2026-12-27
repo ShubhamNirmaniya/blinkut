@@ -1,8 +1,12 @@
 """Publishes outbox rows to the queue. At least once, in outbox order."""
 
+import logging
+
 from src.base.sqs import MAX_BATCH, MessageQueue, OutgoingMessage
 from src.dals.outbox.interface import Outbox, OutboxEvent
 from src.jobs.runner import Job
+
+logger = logging.getLogger(__name__)
 
 BATCH_SIZE = 100
 MAX_BATCHES_PER_RUN = 50
@@ -39,7 +43,14 @@ class OutboxRelay:
             chunk = events[start : start + MAX_BATCH]
             accepted = await self._queue.send_batch([_message(event) for event in chunk])
             published.extend(chunk[index].id for index in accepted)
+            for index in accepted:
+                envelope = chunk[index].envelope
+                fields = {"type": envelope.type.value, "event_id": str(envelope.event_id)}
+                fields["for_correlation_id"] = envelope.correlation_id
+                logger.debug("event published", extra={"fields": fields})
             if len(accepted) < len(chunk):
+                refused = len(chunk) - len(accepted)
+                logger.warning("queue refused events", extra={"fields": {"count": refused}})
                 break
         return published
 

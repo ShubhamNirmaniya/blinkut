@@ -1,6 +1,7 @@
 """Shopper JWTs and the service-to-service token."""
 
 import hmac
+import logging
 import time
 from typing import Annotated
 
@@ -11,6 +12,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from src.base.errors import ApiError
 
 ALGORITHM = "HS256"
+
+logger = logging.getLogger(__name__)
 
 bearer = HTTPBearer(auto_error=False)
 Credentials = Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]
@@ -56,9 +59,13 @@ async def current_user(request: Request, credentials: Credentials) -> str:
         raise _unauthorized()
     tokens: TokenService = request.app.state.tokens
     try:
-        return tokens.verify(credentials.credentials)
+        user_id = tokens.verify(credentials.credentials)
     except InvalidTokenError as error:
+        reason = type(error.__cause__).__name__
+        logger.warning("token rejected", extra={"fields": {"reason": reason}})
         raise _unauthorized() from error
+    request.state.user_id = user_id
+    return user_id
 
 
 async def require_service_token(request: Request, credentials: Credentials) -> None:

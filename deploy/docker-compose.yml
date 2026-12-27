@@ -9,6 +9,7 @@ x-backend: &backend
     dockerfile: ../deploy/Dockerfile.backend
 
 x-inventory: &inventory
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
   SERVICE_NAME: inventory
   DATABASE_URL: postgresql+asyncpg://inventory_app:${INVENTORY_DB_PASSWORD:?}@postgres:5432/blinkut
   REDIS_URL: redis://redis:6379/0
@@ -23,6 +24,7 @@ x-inventory: &inventory
   DB_POOL_SIZE: ${DB_POOL_SIZE:-20}
 
 x-checkout: &checkout
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
   SERVICE_NAME: checkout
   DATABASE_URL: postgresql+asyncpg://checkout_app:${CHECKOUT_DB_PASSWORD:?}@postgres:5432/blinkut
   JWT_SECRET: ${JWT_SECRET:?}
@@ -45,12 +47,14 @@ x-sqs: &sqs
   AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY-local}
 
 x-catalog: &catalog
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
   SERVICE_NAME: catalog
   REDIS_URL: redis://redis:6379/0
   INVENTORY_URL: http://inventory-api:8000
   SERVICE_TOKEN: ${SERVICE_TOKEN:?}
 
 x-notification: &notification
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
   SERVICE_NAME: notification
   DATABASE_URL: postgresql+asyncpg://notification_app:${NOTIFICATION_DB_PASSWORD:?}@postgres:5432/blinkut
 
@@ -110,6 +114,7 @@ services:
     <<: *backend
     environment:
       SERVICE_NAME: payment
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PAYMENT_WEBHOOK_URL: http://checkout-api:8000/api/payments/webhook
       PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:?}
       PAYMENT_SERVICE_TOKEN: ${PAYMENT_SERVICE_TOKEN:?}

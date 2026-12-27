@@ -4,11 +4,15 @@ A shopper gets a ticket on first arrival and keeps it, so retrying never loses t
 The queue lives in Redis and is skipped if Redis is down.
 """
 
+import logging
+
 from fastapi import Request
 from redis.asyncio import Redis
 
 from src.base.errors import busy
 from src.base.redis import OptionalRedis, load_script
+
+logger = logging.getLogger(__name__)
 
 FLASH_SET = "waiting:flash"
 IDLE_TTL_SECONDS = 3600
@@ -71,4 +75,6 @@ async def enter_waiting_room(request: Request, room: str, shopper: str) -> None:
         return
     wait = await waiting_room.wait_seconds(room, shopper)
     if wait > 0:
+        fields = {"room": room, "user_id": shopper, "wait_seconds": round(wait, 2)}
+        logger.info("queued in waiting room", extra={"fields": fields})
         raise busy(min(wait, MAX_RETRY_AFTER_SECONDS))
