@@ -1,0 +1,21 @@
+# AWS only: each API, with its /docs, over HTTPS on its own port and the gateway's certificate.
+{$SITE_ADDRESS}:8081 {
+	request_body {
+		max_size 64KB
+	}
+	reverse_proxy inventory-api:8000
+}
+
+{$SITE_ADDRESS}:8082 {
+	request_body {
+		max_size 64KB
+	}
+	reverse_proxy checkout-api:8000
+}
+
+{$SITE_ADDRESS}:8083 {
+	request_body {
+		max_size 64KB
+	}
+	reverse_proxy catalog-api:8000
+}

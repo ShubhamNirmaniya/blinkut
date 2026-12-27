@@ -6,6 +6,9 @@
 	admin off
 }
 
+# Extra sites a deployment mounts; none locally.
+import /etc/caddy/extra/*
+
 {$SITE_ADDRESS::80} {
 	request_body {
 		max_size 64KB

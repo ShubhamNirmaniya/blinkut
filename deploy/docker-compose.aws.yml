@@ -13,16 +13,13 @@ services:
   payment: *restart
   inventory-api:
     <<: *restart
-    # Open for direct access and /docs; plain HTTP, past the gateway.
-    ports: !override ["8081:8000"]
+    ports: !reset [] # The gateway serves this port over HTTPS.
   checkout-api:
     <<: *restart
-    # Open for direct access and /docs; plain HTTP, past the gateway.
-    ports: !override ["8082:8000"]
+    ports: !reset [] # The gateway serves this port over HTTPS.
   catalog-api:
     <<: *restart
-    # Open for direct access and /docs; plain HTTP, past the gateway.
-    ports: !override ["8083:8000"]
+    ports: !reset [] # The gateway serves this port over HTTPS.
   notification-api: *restart
   inventory-worker: *restart
   checkout-worker: *restart
@@ -30,11 +27,11 @@ services:
   notification-worker: *restart
   gateway:
     <<: *restart
-    ports: ["80:80", "443:443"]
+    ports: ["80:80", "443:443", "8081:8081", "8082:8082", "8083:8083"]
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:?}
       HTTPS_OPTION: "# HTTPS on"
-    volumes: ["caddy-data:/data"]
+    volumes: ["caddy-data:/data", "./Caddyfile.apis:/etc/caddy/extra/apis:ro"]
 
 volumes:
   postgres-data:
