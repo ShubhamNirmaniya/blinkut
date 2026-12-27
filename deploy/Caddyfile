@@ -1,0 +1,32 @@
+# The only public entry point. Anything not listed, including /internal and the mock payment
+# provider, answers 404.
+{
+	# A deployment with a domain replaces this line, so certificates are issued.
+	{$HTTPS_OPTION:auto_https off}
+	admin off
+}
+
+{$SITE_ADDRESS::80} {
+	request_body {
+		max_size 64KB
+	}
+
+	@inventory path /api/cart/reserve /api/eval/setup
+	handle @inventory {
+		reverse_proxy inventory-api:8000
+	}
+
+	@checkout path /api/checkout /api/orders/* /api/payments/webhook
+	handle @checkout {
+		reverse_proxy checkout-api:8000
+	}
+
+	@catalog path_regexp ^/api/stores/[^/]+/products$
+	handle @catalog {
+		reverse_proxy catalog-api:8000
+	}
+
+	handle {
+		respond 404
+	}
+}

@@ -1,0 +1,189 @@
+# docker compose -f deploy/docker-compose.yml up --build    (settings: deploy/.env)
+include:
+  - docker-compose.data.yml
+
+x-backend: &backend
+  image: blinkut-backend
+  build:
+    context: ../backend
+    dockerfile: ../deploy/Dockerfile.backend
+
+x-inventory: &inventory
+  SERVICE_NAME: inventory
+  DATABASE_URL: postgresql+asyncpg://inventory_app:${INVENTORY_DB_PASSWORD:?}@postgres:5432/blinkut
+  REDIS_URL: redis://redis:6379/0
+  JWT_SECRET: ${JWT_SECRET:?}
+  SERVICE_TOKEN: ${SERVICE_TOKEN:?}
+  EVAL_SETUP_ENABLED: ${EVAL_SETUP_ENABLED:-false}
+  RESERVATION_TTL_SECONDS: ${RESERVATION_TTL_SECONDS:-300}
+  MAX_RESERVATION_QTY: ${MAX_RESERVATION_QTY:-10}
+  TOKEN_TTL_SECONDS: ${TOKEN_TTL_SECONDS:-86400}
+  EXPIRY_INTERVAL_SECONDS: ${EXPIRY_INTERVAL_SECONDS:-1}
+  RECONCILE_INTERVAL_SECONDS: ${RECONCILE_INTERVAL_SECONDS:-5}
+  DB_POOL_SIZE: ${DB_POOL_SIZE:-20}
+
+x-checkout: &checkout
+  SERVICE_NAME: checkout
+  DATABASE_URL: postgresql+asyncpg://checkout_app:${CHECKOUT_DB_PASSWORD:?}@postgres:5432/blinkut
+  JWT_SECRET: ${JWT_SECRET:?}
+  SERVICE_TOKEN: ${SERVICE_TOKEN:?}
+  PAYMENT_SERVICE_TOKEN: ${PAYMENT_SERVICE_TOKEN:?}
+  WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:?}
+  INVENTORY_URL: http://inventory-api:8000
+  PAYMENT_URL: http://payment:8000
+  REDIS_URL: redis://redis:6379/0
+  CHECKOUT_UNIT_PRICE_MINOR: ${CHECKOUT_UNIT_PRICE_MINOR:-4999}
+  PAYMENT_DEADLINE_SECONDS: ${PAYMENT_DEADLINE_SECONDS:-120}
+  HOLD_GRACE_SECONDS: ${HOLD_GRACE_SECONDS:-30}
+  DB_POOL_SIZE: ${DB_POOL_SIZE:-20}
+
+# Unset SQS_ENDPOINT_URL and use real credentials to run against AWS.
+x-sqs: &sqs
+  AWS_REGION: ${AWS_REGION:-ap-south-1}
+  SQS_ENDPOINT_URL: ${SQS_ENDPOINT_URL-http://elasticmq:9324}
+  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID-local}
+  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY-local}
+
+x-catalog: &catalog
+  SERVICE_NAME: catalog
+  REDIS_URL: redis://redis:6379/0
+  INVENTORY_URL: http://inventory-api:8000
+  SERVICE_TOKEN: ${SERVICE_TOKEN:?}
+
+x-notification: &notification
+  SERVICE_NAME: notification
+  DATABASE_URL: postgresql+asyncpg://notification_app:${NOTIFICATION_DB_PASSWORD:?}@postgres:5432/blinkut
+
+x-protection: &protection
+  RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+  SHOPPER_RATE: ${SHOPPER_RATE:-20}
+  SHOPPER_BURST: ${SHOPPER_BURST:-40}
+  ADDRESS_RATE: ${ADDRESS_RATE:-5000}
+  ADDRESS_BURST: ${ADDRESS_BURST:-10000}
+  OVERALL_RATE: ${OVERALL_RATE:-8000}
+  OVERALL_BURST: ${OVERALL_BURST:-16000}
+  MAX_IN_FLIGHT: ${MAX_IN_FLIGHT:-500}
+  POOL_TIMEOUT_SECONDS: ${POOL_TIMEOUT_SECONDS:-2}
+  RETRY_AFTER_SECONDS: ${RETRY_AFTER_SECONDS:-1}
+  WAITING_ROOM_RATE: ${WAITING_ROOM_RATE:-200}
+  WAITING_ROOM_BURST: ${WAITING_ROOM_BURST:-200}
+  CATALOG_CACHE_SECONDS: ${CATALOG_CACHE_SECONDS:-1}
+
+x-healthcheck: &healthcheck
+  test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/healthz')"]
+  interval: 2s
+  retries: 30
+
+services:
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      MIGRATION_DATABASE_URL: postgresql+asyncpg://blinkut:${POSTGRES_PASSWORD:?}@postgres:5432/blinkut
+      INVENTORY_DB_PASSWORD: ${INVENTORY_DB_PASSWORD:?}
+      CHECKOUT_DB_PASSWORD: ${CHECKOUT_DB_PASSWORD:?}
+      NOTIFICATION_DB_PASSWORD: ${NOTIFICATION_DB_PASSWORD:?}
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  inventory-api:
+    <<: *backend
+    environment:
+      <<: [*inventory, *protection]
+      PROCESS_ROLE: api
+    ports: ["127.0.0.1:8081:8000"]
+    depends_on: &inventory-needs
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck: *healthcheck
+
+  inventory-worker:
+    <<: *backend
+    environment:
+      <<: [*inventory, *sqs]
+      PROCESS_ROLE: worker
+    depends_on:
+      <<: *inventory-needs
+      elasticmq: { condition: service_started }
+
+  payment:
+    <<: *backend
+    environment:
+      SERVICE_NAME: payment
+      PAYMENT_WEBHOOK_URL: http://checkout-api:8000/api/payments/webhook
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:?}
+      PAYMENT_SERVICE_TOKEN: ${PAYMENT_SERVICE_TOKEN:?}
+      PAYMENT_MIN_DELAY_SECONDS: ${PAYMENT_MIN_DELAY_SECONDS:-1}
+      PAYMENT_MAX_DELAY_SECONDS: ${PAYMENT_MAX_DELAY_SECONDS:-5}
+      PAYMENT_FAILURE_RATE: ${PAYMENT_FAILURE_RATE:-0.1}
+      PAYMENT_DROP_RATE: ${PAYMENT_DROP_RATE:-0.0}
+      PAYMENT_DUPLICATE_RATE: ${PAYMENT_DUPLICATE_RATE:-0.1}
+    healthcheck: *healthcheck
+
+  checkout-api:
+    <<: *backend
+    environment:
+      <<: [*checkout, *protection]
+      PROCESS_ROLE: api
+    ports: ["127.0.0.1:8082:8000"]
+    depends_on: &checkout-needs
+      migrate: { condition: service_completed_successfully }
+      inventory-api: { condition: service_healthy }
+      payment: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck: *healthcheck
+
+  checkout-worker:
+    <<: *backend
+    environment:
+      <<: [*checkout, *sqs]
+      PROCESS_ROLE: worker
+    depends_on:
+      <<: *checkout-needs
+      elasticmq: { condition: service_started }
+
+  catalog-api:
+    <<: *backend
+    environment:
+      <<: [*catalog, *protection]
+      PROCESS_ROLE: api
+    ports: ["127.0.0.1:8083:8000"]
+    depends_on:
+      redis: { condition: service_healthy }
+    healthcheck: *healthcheck
+
+  catalog-worker:
+    <<: *backend
+    environment:
+      <<: [*catalog, *sqs]
+      PROCESS_ROLE: worker
+    depends_on:
+      redis: { condition: service_healthy }
+      elasticmq: { condition: service_started }
+
+  notification-api:
+    <<: *backend
+    environment:
+      <<: *notification
+      PROCESS_ROLE: api
+    depends_on: &notification-needs
+      migrate: { condition: service_completed_successfully }
+    healthcheck: *healthcheck
+
+  notification-worker:
+    <<: *backend
+    environment:
+      <<: [*notification, *sqs]
+      PROCESS_ROLE: worker
+    depends_on:
+      <<: *notification-needs
+      elasticmq: { condition: service_started }
+
+  gateway:
+    image: caddy:2-alpine
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro"]
+    ports: ["127.0.0.1:8080:80"]
+    depends_on:
+      inventory-api: { condition: service_healthy }
+      checkout-api: { condition: service_healthy }
+      catalog-api: { condition: service_healthy }
