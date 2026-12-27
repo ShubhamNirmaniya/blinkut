@@ -1,12 +1,15 @@
 """Seeds stock and test shoppers for automated tests."""
 
 import asyncio
+import logging
 from uuid import uuid4
 
 from src.base.auth import TokenService
 from src.base.logging import correlation_id
 from src.dals.inventory.interface import AdmissionCounter, FlashRegistry, InventoryRepository
 from src.models.inventory import EvalUser, StockKey, room_name
+
+logger = logging.getLogger(__name__)
 
 
 class EvalSetupService:
@@ -27,6 +30,8 @@ class EvalSetupService:
         await self._counter.set(key, stock)
         # Without this a new product would be open until the next flash sync.
         await self._registry.set_flash(room_name(key), is_flash)
+        fields = {**key._asdict(), "stock": stock, "users": users, "is_flash": is_flash}
+        logger.info("stock seeded", extra={"fields": fields})
         # Signing many tokens is CPU work; keep it off the event loop.
         return await asyncio.to_thread(self._mint, users)
 

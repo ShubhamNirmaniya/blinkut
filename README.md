@@ -57,6 +57,32 @@ python -m scripts.demo_payment    # mock payment demo
 Tests expect the database password `local-only` (the data compose default); set `TEST_DB_PASSWORD`
 if yours differs. Frontend: `cd frontend && npm ci && npm test && npm run build`.
 
+## Debugging with logs
+
+Every service writes JSON lines with `time`, `level`, `service`, `correlation_id` and `message`.
+Each response carries an `X-Correlation-ID` header. Send your own to make a request easy to find.
+
+```bash
+# Everything that happened for one purchase, across services (on the server use
+# `bash deploy/aws/compose.sh logs` in place of `docker compose -f ... logs`).
+docker compose -f deploy/docker-compose.yml logs --no-log-prefix | grep '"correlation_id": "<id>"' | sort
+
+# Only warnings and errors
+docker compose -f deploy/docker-compose.yml logs --no-log-prefix --since 10m | grep -E '"level": "(WARNING|ERROR)"'
+```
+
+A reserve and a checkout are separate requests with separate ids. Search for the `reservation_id`
+to link them, or send the same `X-Correlation-ID` on both.
+
+| Level | Used for |
+|---|---|
+| `DEBUG` | Events published, health checks |
+| `INFO` | Requests and business steps, including sold out, queued and rate limited |
+| `WARNING` | Failed orders, rejected tokens or signatures, shed requests, other 4xx |
+| `ERROR` | 5xx answers and failed jobs, with the stack trace |
+
+Set `LOG_LEVEL` in `deploy/.env` (default `INFO`). Secrets and tokens are redacted.
+
 ## Deploy on AWS
 
 Everything runs on one EC2 host, with AWS SQS for the queues. With a configured AWS CLI:

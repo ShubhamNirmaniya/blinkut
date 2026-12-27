@@ -1,5 +1,7 @@
 """Token-bucket limits per shopper, per address and overall, shared through Redis."""
 
+import logging
+
 from fastapi import Request
 from redis.asyncio import Redis
 
@@ -7,6 +9,8 @@ from src.base.auth import CurrentUser
 from src.base.config import ProtectionSettings
 from src.base.errors import busy
 from src.base.redis import OptionalRedis, load_script
+
+logger = logging.getLogger(__name__)
 
 # Takes one token from every bucket, or from none; returns the seconds to wait (0 if taken).
 _TAKE = """
@@ -70,6 +74,10 @@ async def _limit(request: Request, shopper: str | None) -> None:
         return
     wait = await limiter.wait_seconds(client_address(request), shopper)
     if wait > 0:
+        logger.info(
+            "rate limited",
+            extra={"fields": {"user_id": shopper, "wait_seconds": round(wait, 2)}},
+        )
         raise busy(wait)
 
 

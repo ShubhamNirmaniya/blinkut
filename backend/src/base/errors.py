@@ -2,6 +2,7 @@
 
 import logging
 import math
+import time
 from collections.abc import Mapping
 from uuid import uuid4
 
@@ -16,6 +17,10 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from src.base.logging import CORRELATION_HEADER, correlation_id
 
 logger = logging.getLogger(__name__)
+access_logger = logging.getLogger("src.access")
+
+# Sold out and busy are expected answers in a sale, not something to look into.
+EXPECTED_REFUSALS = (status.HTTP_409_CONFLICT, status.HTTP_429_TOO_MANY_REQUESTS)
 
 MAX_CORRELATION_ID_LENGTH = 64
 
@@ -50,6 +55,31 @@ def error_response(
     return JSONResponse(body.model_dump(), status_code=status_code, headers=headers)
 
 
+def _level(path: str, code: int) -> int:
+    if code >= status.HTTP_500_INTERNAL_SERVER_ERROR:
+        return logging.ERROR
+    if path == "/healthz":
+        return logging.DEBUG
+    if code >= status.HTTP_400_BAD_REQUEST and code not in EXPECTED_REFUSALS:
+        return logging.WARNING
+    return logging.INFO
+
+
+def _log_request(scope: Scope, code: int, started_at: float) -> None:
+    level = _level(scope["path"], code)
+    if not access_logger.isEnabledFor(level):
+        return
+    state = scope.get("state", {})
+    fields: dict[str, object] = {
+        "method": scope["method"],
+        "path": scope["path"],
+        "status": code,
+        "duration_ms": round((time.perf_counter() - started_at) * 1000, 1),
+    }
+    fields.update({key: state[key] for key in ("user_id", "error") if key in state})
+    access_logger.log(level, "request", extra={"fields": fields})
+
+
 class CorrelationMiddleware:
     """Plain ASGI middleware: sets the correlation id and turns crashes into ErrorResponse."""
 
@@ -63,11 +93,14 @@ class CorrelationMiddleware:
         incoming = Headers(scope=scope).get(CORRELATION_HEADER, "")
         value = incoming[:MAX_CORRELATION_ID_LENGTH] or uuid4().hex
         started = False
+        code = status.HTTP_500_INTERNAL_SERVER_ERROR
+        started_at = time.perf_counter()
 
         async def send_with_id(message: Message) -> None:
-            nonlocal started
+            nonlocal started, code
             if message["type"] == "http.response.start":
                 started = True
+                code = message["status"]
                 MutableHeaders(scope=message)[CORRELATION_HEADER] = value
             await send(message)
 
@@ -76,6 +109,7 @@ class CorrelationMiddleware:
             await self._app(scope, receive, send_with_id)
         except Exception:
             logger.exception("unhandled error")
+            scope.setdefault("state", {})["error"] = "internal_error"
             if started:
                 raise
             crashed = error_response(
@@ -83,18 +117,21 @@ class CorrelationMiddleware:
             )
             await crashed(scope, receive, send_with_id)
         finally:
+            _log_request(scope, code, started_at)
             correlation_id.reset(token)
 
 
 def install_error_handling(app: FastAPI, domain_errors: ErrorMap) -> None:
     """Attach the middleware and map framework and domain errors to ErrorResponse."""
 
-    async def on_api_error(_: Request, exc: Exception) -> JSONResponse:
+    async def on_api_error(request: Request, exc: Exception) -> JSONResponse:
         assert isinstance(exc, ApiError)
+        request.state.error = exc.code
         return error_response(exc.status_code, exc.code, exc.message, exc.headers)
 
-    async def on_validation_error(_: Request, exc: Exception) -> JSONResponse:
+    async def on_validation_error(request: Request, exc: Exception) -> JSONResponse:
         assert isinstance(exc, RequestValidationError)
+        request.state.error = "invalid_request"
         details = "; ".join(
             f"{'.'.join(str(part) for part in item['loc'])}: {item['msg']}" for item in exc.errors()
         )
@@ -104,7 +141,8 @@ def install_error_handling(app: FastAPI, domain_errors: ErrorMap) -> None:
         assert isinstance(exc, HTTPException)
         return error_response(exc.status_code, "request_rejected", str(exc.detail), exc.headers)
 
-    async def on_domain_error(_: Request, exc: Exception) -> JSONResponse:
+    async def on_domain_error(request: Request, exc: Exception) -> JSONResponse:
+        request.state.error = domain_errors[type(exc)][1]
         return error_response(*domain_errors[type(exc)])
 
     app.add_middleware(CorrelationMiddleware)

@@ -2,10 +2,12 @@
 
 import json
 import logging
+import os
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import UTC, datetime
 
 CORRELATION_HEADER = "X-Correlation-ID"
 correlation_id: ContextVar[str] = ContextVar("correlation_id", default="-")
@@ -45,7 +47,7 @@ class JsonFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         entry: dict[str, object] = {
-            "time": self.formatTime(record),
+            "time": datetime.fromtimestamp(record.created, UTC).isoformat(timespec="milliseconds"),
             "level": record.levelname,
             "service": self._service,
             "logger": record.name,
@@ -59,10 +61,13 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(entry, default=str)
 
 
-def configure_logging(service: str = "-") -> None:
+def configure_logging(service: str = "-", level: str | None = None) -> None:
+    """JSON lines for our own and the server's logs, at `level` or LOG_LEVEL."""
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter(service))
-    logger = logging.getLogger("src")
-    logger.handlers = [handler]
-    logger.setLevel(logging.INFO)
-    logger.propagate = False
+    chosen = (level or os.getenv("LOG_LEVEL") or "INFO").upper()
+    for name, threshold in (("src", chosen), ("uvicorn", "INFO"), ("uvicorn.error", "INFO")):
+        logger = logging.getLogger(name)
+        logger.handlers = [handler]
+        logger.setLevel(threshold)
+        logger.propagate = False

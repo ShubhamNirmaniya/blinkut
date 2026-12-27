@@ -59,6 +59,15 @@ class CheckoutService:
                 deadline_seconds=self._deadline_seconds,
             )
         )
+        with correlated(order.correlation_id):
+            fields = {
+                "order_id": order.id,
+                "reservation_id": reservation_id,
+                "user_id": user_id,
+                "step": order.step.value,
+            }
+            # A repeat of an earlier request finds the order already under way.
+            logger.info("order created", extra={"fields": fields})
         if order.step in (OrderStep.HOLDING, OrderStep.CHARGING):
             order = await self.advance(order)
         if order.failure_reason is FailureReason.RESERVATION_UNAVAILABLE:
@@ -81,12 +90,24 @@ class CheckoutService:
                         "order advanced",
                         extra={"fields": {"order_id": order.id, "step": order.step.value}},
                     )
+                    if order.step is OrderStep.DONE:
+                        self._log_finished(order)
             except DependencyUnavailableError:
                 logger.warning(
                     "order waits for a dependency",
                     extra={"fields": {"order_id": order.id, "step": order.step.value}},
                 )
             return order
+
+    def _log_finished(self, order: Order) -> None:
+        fields = {
+            "order_id": order.id,
+            "status": order.status.value,
+            "failure_reason": order.failure_reason and order.failure_reason.value,
+            "refund_due": order.refund_due,
+        }
+        level = logging.WARNING if order.status is OrderStatus.FAILED else logging.INFO
+        logger.log(level, "order finished", extra={"fields": fields})
 
     async def recover(self) -> None:
         """Time out overdue orders and finish interrupted ones."""
@@ -111,6 +132,9 @@ class CheckoutService:
             moved = await self._orders.start_release(order.id, order.step, reason)
             if moved is None:
                 return  # A payment notification got there first.
+            with correlated(order.correlation_id):
+                fields = {"order_id": order.id, "reason": reason.value}
+                logger.warning("order deadline passed", extra={"fields": fields})
             order = moved
         await self.advance(order)
 
